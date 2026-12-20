@@ -1,6 +1,12 @@
 # 基于 Web 的课程选课管理系统（全栈版）
 
 软件工程2602班 · 课程设计项目
+
+- 线上地址：https://course-selection-system-a-ca5b.vercel.app
+- 代码仓库：https://github.com/Ascend1nG-tld/course-selection-system
+- 演示账号：管理员 `admin / admin123`，学生 `2026001 / 123456`
+- 运行自检：`GET /api/health` 返回当前数据库驱动与各表记录数
+
 技术栈：**Node.js + Express + SQLite（better-sqlite3）/ PostgreSQL 双驱动 + 原生 HTML/CSS/JavaScript**
 前后端分离：前端静态页通过 REST API 与后端交互，所有业务校验和落库都在服务端完成。
 
