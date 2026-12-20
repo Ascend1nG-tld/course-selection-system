@@ -1,0 +1,19 @@
+{
+  "name": "course-selection-system",
+  "version": "1.0.0",
+  "description": "基于 Web 的课程选课管理系统（Express + SQLite + 原生前端）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "reset": "node -e \"require('fs').rmSync('./data/course.db',{force:true});console.log('数据库已删除，下次启动会重新初始化')\""
+  },
+  "engines": {
+    "node": ">=16"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.3.0",
+    "express": "^4.19.2"
+  },
+  "license": "MIT"
+}
