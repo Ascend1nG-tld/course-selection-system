@@ -1,12 +1,10 @@
 {
   "version": 2,
+  "installCommand": "npm install --ignore-scripts",
   "functions": {
     "api/[...all].js": {
       "maxDuration": 30,
       "includeFiles": "public/**"
     }
-  },
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/api/[...all]" }
-  ]
+  }
 }
