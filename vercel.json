@@ -2,7 +2,11 @@
   "version": 2,
   "functions": {
     "api/[...all].js": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "public/**"
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/[...all]" }
+  ]
 }
