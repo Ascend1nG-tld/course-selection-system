@@ -131,6 +131,18 @@ function publicUser(u) {
   };
 }
 
+/* ============ 运行状态自检（无需登录） ============ */
+app.get('/api/health', h(async (req, res) => {
+  const u = await get('SELECT COUNT(*) AS n FROM users');
+  const c = await get('SELECT COUNT(*) AS n FROM courses');
+  const s = await get('SELECT COUNT(*) AS n FROM selections');
+  res.json({
+    ok: true,
+    driver: db.USE_PG ? 'postgres' : 'sqlite',
+    users: Number(u.n), courses: Number(c.n), selections: Number(s.n)
+  });
+}));
+
 /* ============ 登录 / 登出 ============ */
 app.post('/api/login', h(async (req, res) => {
   const { username, password } = req.body || {};
