@@ -1,8 +1,10 @@
 # 基于 Web 的课程选课管理系统（全栈版）
 
 软件工程2602班 · 课程设计项目
-技术栈：**Node.js + Express + SQLite（better-sqlite3） + 原生 HTML/CSS/JavaScript**
+技术栈：**Node.js + Express + SQLite（better-sqlite3）/ PostgreSQL 双驱动 + 原生 HTML/CSS/JavaScript**
 前后端分离：前端静态页通过 REST API 与后端交互，所有业务校验和落库都在服务端完成。
+
+数据库驱动按环境自动切换：本地默认 SQLite（零配置，数据文件 `data/course.db`）；设置环境变量 `DATABASE_URL` 后自动改用 PostgreSQL，用于部署到 Vercel 这类没有持久磁盘的 Serverless 平台。
 
 ---
 
@@ -46,8 +48,11 @@ npm start          # 启动服务
 
 ```
 课程选课系统-全栈版/
-├── server.js            # Express 服务：路由、鉴权、业务校验
-├── db.js                # 建表、示例数据、重置
+├── server.js            # 本地启动入口（监听端口）
+├── app.js               # Express 应用：路由、鉴权、业务校验
+├── db.js                # 数据访问层：建表、示例数据、事务（SQLite / PostgreSQL 双驱动）
+├── api/[...all].js      # Serverless 入口（Vercel 的 /api/* 指向这里）
+├── vercel.json          # Vercel 部署配置
 ├── package.json
 ├── data/course.db       # SQLite 数据文件（首次启动自动生成）
 ├── README.md
@@ -201,5 +206,35 @@ curl -X POST http://localhost:3000/api/selections \
 - **分层**：`public/`（表现层）→ `server.js`（控制层/业务层）→ `db.js`（数据访问层），职责清晰，不把 SQL 写进路由；
 - **1:N 建模**：一门课多个上课时间段单独建 `course_times`，换来冲突检测可计算；
 - **数据一致性**：选课用事务 + 唯一约束，避免"超选/重复选"；
-- **鉴权**：登录发 token（内存会话表），接口用中间件统一校验，学生不能调管理接口（403）；
+- **鉴权**：登录签发 HMAC 签名令牌（无状态，Serverless 多实例同样可校验），接口用中间件统一校验，学生不能调管理接口（403）；
 - **前端**：原生 JS 无框架，状态驱动重渲染，改动后整页 `bootstrap` 刷新，避免前后端数据不一致。
+
+---
+
+## 九、部署到 Vercel
+
+### 为什么不能直接用 SQLite
+
+Vercel 是 Serverless 平台，函数运行环境的文件系统**只读**（只有 `/tmp` 可写且随实例销毁），
+而 SQLite 需要往本地磁盘文件持续写入。直接部署会出现：建库失败、选课写不进、数据每次冷启动清零。
+因此本项目把数据访问层抽象为双驱动，云端改用托管 PostgreSQL。
+
+### 步骤
+
+1. 把代码推到 GitHub 仓库（`node_modules/`、`node/`、`data/` 已在 `.gitignore` 里排除）。
+2. Vercel 控制台 → **Add New → Project** → 导入该仓库，框架选 **Other**，无需修改构建命令。
+3. 项目 → **Storage** → 创建 **Postgres**（Neon），创建后会自动注入 `DATABASE_URL`。
+   若用外部 Neon / Supabase，手动在 **Settings → Environment Variables** 添加 `DATABASE_URL`。
+4. 再添加一个 `SESSION_SECRET`（任意长随机字符串），用于登录令牌签名；不设则使用默认值（仅供演示）。
+5. 点击 **Deploy**，完成后访问分配的域名。首次请求会自动建表并写入示例数据。
+
+### 本地连 PostgreSQL 调试（可选）
+
+```bash
+DATABASE_URL="postgres://user:pass@host:5432/db" npm start
+```
+
+设置后启动日志会显示 `[db] 驱动：PostgreSQL`，其余用法与 SQLite 一致。
+
+> 环境变量优先级：有 `DATABASE_URL` → PostgreSQL；没有 → SQLite 本地文件。
+
