@@ -8,7 +8,13 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 
-const DATABASE_URL = process.env.DATABASE_URL || '';
+/* 兼容 Vercel/Neon 可能注入的多种连接串变量名 */
+const DATABASE_URL =
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL ||
+  process.env.DATABASE_URL_UNPOOLED ||
+  process.env.POSTGRES_PRISMA_URL ||
+  '';
 const USE_PG = /^postgres(ql)?:\/\//i.test(DATABASE_URL);
 
 let sqlite = null;
