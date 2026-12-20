@@ -1,80 +1,205 @@
 /**
- * db.js —— 数据库连接、建表与初始数据
- * 使用 better-sqlite3（同步 API，零配置，数据文件放在 ./data/course.db）
+ * db.js —— 数据访问层（双驱动）
+ *  · 本地开发 / 传统服务器：未设置 DATABASE_URL 时使用 better-sqlite3，数据文件 ./data/course.db
+ *  · Serverless（Vercel 等）：设置 DATABASE_URL 时使用 PostgreSQL（Neon / Vercel Postgres）
+ * 对外统一为异步接口：all / get / run / exec / tx
  */
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
 
-const DATA_DIR = path.join(__dirname, 'data');
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+const DATABASE_URL = process.env.DATABASE_URL || '';
+const USE_PG = /^postgres(ql)?:\/\//i.test(DATABASE_URL);
 
-const db = new Database(path.join(DATA_DIR, 'course.db'));
-db.pragma('journal_mode = WAL');
+let sqlite = null;
+let pool = null;
 
 function hash(pwd) {
   return crypto.createHash('sha256').update(String(pwd)).digest('hex');
 }
 
-function createTables() {
-  db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id          TEXT PRIMARY KEY,           -- 学号 / 工号
-    pwd         TEXT NOT NULL,              -- sha256 摘要
-    name        TEXT NOT NULL,
-    role        TEXT NOT NULL,              -- student | admin
-    dept        TEXT,
-    cls         TEXT,                       -- 班级
-    max_credit  REAL DEFAULT 24
-  );
-
-  CREATE TABLE IF NOT EXISTS courses (
-    id        TEXT PRIMARY KEY,             -- 课程号
-    name      TEXT NOT NULL,
-    teacher   TEXT NOT NULL,
-    dept      TEXT,
-    type      TEXT,                         -- 必修 / 选修 / 公选
-    credit    REAL NOT NULL,
-    hours     INTEGER,
-    capacity  INTEGER NOT NULL,
-    location  TEXT,
-    intro     TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS course_times (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    course_id TEXT NOT NULL,
-    day       INTEGER NOT NULL,             -- 1~7 周一~周日
-    start     INTEGER NOT NULL,             -- 开始节次
-    end_      INTEGER NOT NULL,             -- 结束节次
-    FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS selections (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    sid        TEXT NOT NULL,
-    cid        TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    UNIQUE (sid, cid),
-    FOREIGN KEY (sid) REFERENCES users(id) ON DELETE CASCADE,
-    FOREIGN KEY (cid) REFERENCES courses(id) ON DELETE CASCADE
-  );
-
-  CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT
-  );
-  `);
+/* ? → $1,$2... 让同一套 SQL 在两种数据库上通用 */
+function toPg(sql) {
+  let i = 0;
+  return sql.replace(/\?/g, () => '$' + (++i));
 }
 
+async function ensureDriver() {
+  if (USE_PG) {
+    if (!pool) {
+      const { Pool } = require('pg');
+      pool = new Pool({
+        connectionString: DATABASE_URL,
+        max: 3,
+        ssl: /localhost|127\.0\.0\.1/.test(DATABASE_URL) ? false : { rejectUnauthorized: false }
+      });
+    }
+    return;
+  }
+  if (!sqlite) {
+    const Database = require('better-sqlite3');
+    const dir = path.join(__dirname, 'data');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    sqlite = new Database(path.join(dir, 'course.db'));
+    sqlite.pragma('journal_mode = WAL');
+  }
+}
+
+async function exec(sqlText) {
+  await ensureDriver();
+  if (USE_PG) return pool.query(sqlText);
+  return sqlite.exec(sqlText);
+}
+
+async function all(sql, params = []) {
+  await ensureDriver();
+  if (USE_PG) return (await pool.query(toPg(sql), params)).rows;
+  return sqlite.prepare(sql).all(...params);
+}
+
+async function get(sql, params = []) {
+  const rows = await all(sql, params);
+  return rows[0] || null;
+}
+
+async function run(sql, params = []) {
+  await ensureDriver();
+  if (USE_PG) return { changes: (await pool.query(toPg(sql), params)).rowCount };
+  return { changes: sqlite.prepare(sql).run(...params).changes };
+}
+
+/** 事务：fn 收到一个绑定在事务连接上的 { all, get, run } */
+async function tx(fn) {
+  await ensureDriver();
+  if (USE_PG) {
+    const client = await pool.connect();
+    const q = {
+      all: async (s, p = []) => (await client.query(toPg(s), p)).rows,
+      get: async (s, p = []) => (await client.query(toPg(s), p)).rows[0] || null,
+      run: async (s, p = []) => ({ changes: (await client.query(toPg(s), p)).rowCount })
+    };
+    try {
+      await client.query('BEGIN');
+      const out = await fn(q);
+      await client.query('COMMIT');
+      return out;
+    } catch (e) {
+      try { await client.query('ROLLBACK'); } catch (_) {}
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  sqlite.exec('BEGIN IMMEDIATE');
+  const q = {
+    all: async (s, p = []) => sqlite.prepare(s).all(...p),
+    get: async (s, p = []) => sqlite.prepare(s).get(...p) || null,
+    run: async (s, p = []) => ({ changes: sqlite.prepare(s).run(...p).changes })
+  };
+  try {
+    const out = await fn(q);
+    sqlite.exec('COMMIT');
+    return out;
+  } catch (e) {
+    try { sqlite.exec('ROLLBACK'); } catch (_) {}
+    throw e;
+  }
+}
+
+/* ================= 建表 ================= */
+const DDL_SQLITE = `
+CREATE TABLE IF NOT EXISTS users (
+  id          TEXT PRIMARY KEY,
+  pwd         TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  role        TEXT NOT NULL,
+  dept        TEXT,
+  cls         TEXT,
+  max_credit  REAL DEFAULT 24
+);
+CREATE TABLE IF NOT EXISTS courses (
+  id        TEXT PRIMARY KEY,
+  name      TEXT NOT NULL,
+  teacher   TEXT NOT NULL,
+  dept      TEXT,
+  type      TEXT,
+  credit    REAL NOT NULL,
+  hours     INTEGER,
+  capacity  INTEGER NOT NULL,
+  location  TEXT,
+  intro     TEXT
+);
+CREATE TABLE IF NOT EXISTS course_times (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  course_id TEXT NOT NULL,
+  day       INTEGER NOT NULL,
+  start     INTEGER NOT NULL,
+  end_      INTEGER NOT NULL,
+  FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS selections (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  sid        TEXT NOT NULL,
+  cid        TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE (sid, cid),
+  FOREIGN KEY (sid) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (cid) REFERENCES courses(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);`;
+
+const DDL_PG = `
+CREATE TABLE IF NOT EXISTS users (
+  id          TEXT PRIMARY KEY,
+  pwd         TEXT NOT NULL,
+  name        TEXT NOT NULL,
+  role        TEXT NOT NULL,
+  dept        TEXT,
+  cls         TEXT,
+  max_credit  REAL DEFAULT 24
+);
+CREATE TABLE IF NOT EXISTS courses (
+  id        TEXT PRIMARY KEY,
+  name      TEXT NOT NULL,
+  teacher   TEXT NOT NULL,
+  dept      TEXT,
+  type      TEXT,
+  credit    REAL NOT NULL,
+  hours     INTEGER,
+  capacity  INTEGER NOT NULL,
+  location  TEXT,
+  intro     TEXT
+);
+CREATE TABLE IF NOT EXISTS course_times (
+  id        BIGSERIAL PRIMARY KEY,
+  course_id TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  day       INTEGER NOT NULL,
+  start     INTEGER NOT NULL,
+  end_      INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS selections (
+  id         BIGSERIAL PRIMARY KEY,
+  sid        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  cid        TEXT NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  UNIQUE (sid, cid)
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);`;
+
 const SEED_USERS = [
-  { id: 'admin',   pwd: 'admin123', name: '王教务', role: 'admin',   dept: '教务处',     cls: '',                 max: 0 },
-  { id: '2026001', pwd: '123456',   name: '张明',   role: 'student', dept: '计算机学院', cls: '软件工程2602班',   max: 24 },
-  { id: '2026002', pwd: '123456',   name: '李思',   role: 'student', dept: '计算机学院', cls: '软件工程2602班',   max: 24 },
-  { id: '2026003', pwd: '123456',   name: '王雪',   role: 'student', dept: '计算机学院', cls: '软件工程2602班',   max: 24 },
-  { id: '2026004', pwd: '123456',   name: '陈晨',   role: 'student', dept: '计算机学院', cls: '软件工程2602班',   max: 24 },
-  { id: '2026005', pwd: '123456',   name: '赵一鸣', role: 'student', dept: '计算机学院', cls: '软件工程2602班',   max: 24 }
+  { id: 'admin',   pwd: 'admin123', name: '王教务', role: 'admin',   dept: '教务处',     cls: '',               max: 0 },
+  { id: '2026001', pwd: '123456',   name: '张明',   role: 'student', dept: '计算机学院', cls: '软件工程2602班', max: 24 },
+  { id: '2026002', pwd: '123456',   name: '李思',   role: 'student', dept: '计算机学院', cls: '软件工程2602班', max: 24 },
+  { id: '2026003', pwd: '123456',   name: '王雪',   role: 'student', dept: '计算机学院', cls: '软件工程2602班', max: 24 },
+  { id: '2026004', pwd: '123456',   name: '陈晨',   role: 'student', dept: '计算机学院', cls: '软件工程2602班', max: 24 },
+  { id: '2026005', pwd: '123456',   name: '赵一鸣', role: 'student', dept: '计算机学院', cls: '软件工程2602班', max: 24 }
 ];
 
 const SEED_COURSES = [
@@ -99,43 +224,55 @@ const SEED_SELECTIONS = [
   ['2026005', 'SE101'], ['2026005', 'SE302'], ['2026005', 'PH101'], ['2026005', 'AI302']
 ];
 
-function seed() {
-  const hasUser = db.prepare('SELECT COUNT(*) AS n FROM users').get().n;
-  if (hasUser > 0) return false;
+async function seed(q) {
+  const row = await q.get('SELECT COUNT(*) AS n FROM users');
+  if (Number(row.n) > 0) return false;
 
-  const insUser = db.prepare(
-    'INSERT INTO users (id,pwd,name,role,dept,cls,max_credit) VALUES (@id,@pwd,@name,@role,@dept,@cls,@max)'
-  );
-  const insCourse = db.prepare(
-    'INSERT INTO courses (id,name,teacher,dept,type,credit,hours,capacity,location,intro) VALUES (@id,@name,@teacher,@dept,@type,@credit,@hours,@capacity,@location,@intro)'
-  );
-  const insTime = db.prepare('INSERT INTO course_times (course_id,day,start,end_) VALUES (?,?,?,?)');
-  const insSel = db.prepare('INSERT OR IGNORE INTO selections (sid,cid,created_at) VALUES (?,?,?)');
-
-  const tx = db.transaction(() => {
-    SEED_USERS.forEach(u => insUser.run({ ...u, pwd: hash(u.pwd) }));
-    SEED_COURSES.forEach(c => {
-      insCourse.run(c);
-      c.time.forEach(t => insTime.run(c.id, t[0], t[1], t[2]));
-    });
-    const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
-    SEED_SELECTIONS.forEach(([sid, cid]) => insSel.run(sid, cid, now));
-    db.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('open','1')").run();
-    db.prepare("INSERT OR REPLACE INTO settings (key,value) VALUES ('term','2026-2027学年 第一学期')").run();
-  });
-  tx();
+  for (const u of SEED_USERS) {
+    await q.run(
+      'INSERT INTO users (id,pwd,name,role,dept,cls,max_credit) VALUES (?,?,?,?,?,?,?)',
+      [u.id, hash(u.pwd), u.name, u.role, u.dept, u.cls, u.max]
+    );
+  }
+  for (const c of SEED_COURSES) {
+    await q.run(
+      'INSERT INTO courses (id,name,teacher,dept,type,credit,hours,capacity,location,intro) VALUES (?,?,?,?,?,?,?,?,?,?)',
+      [c.id, c.name, c.teacher, c.dept, c.type, c.credit, c.hours, c.capacity, c.location, c.intro]
+    );
+    for (const t of c.time) {
+      await q.run('INSERT INTO course_times (course_id,day,start,end_) VALUES (?,?,?,?)', [c.id, t[0], t[1], t[2]]);
+    }
+  }
+  const now = new Date().toISOString().slice(0, 16).replace('T', ' ');
+  for (const [sid, cid] of SEED_SELECTIONS) {
+    await q.run('INSERT INTO selections (sid,cid,created_at) VALUES (?,?,?) ON CONFLICT DO NOTHING', [sid, cid, now]);
+  }
+  await q.run("INSERT INTO settings (key,value) VALUES ('open','1') ON CONFLICT (key) DO UPDATE SET value=excluded.value", []);
+  await q.run("INSERT INTO settings (key,value) VALUES ('term','2026-2027学年 第一学期') ON CONFLICT (key) DO UPDATE SET value=excluded.value", []);
   return true;
 }
 
-function resetDatabase() {
-  db.exec('DELETE FROM selections; DELETE FROM course_times; DELETE FROM courses; DELETE FROM users; DELETE FROM settings;');
-  seed();
+let initPromise = null;
+
+async function init() {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await exec(USE_PG ? DDL_PG : DDL_SQLITE);
+      return tx(q => seed(q));
+    })().catch(e => { initPromise = null; throw e; });
+  }
+  return initPromise;
 }
 
-function init() {
-  createTables();
-  const created = seed();
-  return created;
+async function resetDatabase() {
+  await tx(async q => {
+    await q.run('DELETE FROM selections');
+    await q.run('DELETE FROM course_times');
+    await q.run('DELETE FROM courses');
+    await q.run('DELETE FROM users');
+    await q.run('DELETE FROM settings');
+    await seed(q);
+  });
 }
 
-module.exports = { db, init, resetDatabase, hash };
+module.exports = { init, resetDatabase, hash, all, get, run, exec, tx, USE_PG };
