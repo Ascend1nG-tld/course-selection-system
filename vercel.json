@@ -5,12 +5,16 @@
     "hkg1"
   ],
   "functions": {
-    "api/[...all].js": {
+    "api/index.js": {
       "maxDuration": 30,
       "includeFiles": "public/**"
     }
   },
   "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api"
+    },
     {
       "source": "/",
       "destination": "/index.html"
