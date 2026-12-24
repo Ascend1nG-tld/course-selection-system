@@ -79,8 +79,45 @@
     render();
   }
 
-  function refresh() {
-    return loadBootstrap().then(render).catch(function (e) { toast(e.message, 'err'); });
+  function refresh(opt) {
+    var silent = opt && opt.silent;
+    return loadBootstrap().then(function () { render(); return true; })
+      .catch(function (e) { if (!silent) toast(e.message, 'err'); return false; });
+  }
+
+  /* 先本地改数据、立刻重绘，再把后台同步交给 refresh({silent:true})，
+     这样选课/退课不用干等一次全量接口 */
+  function applyLocalSelect(cid, add) {
+    if (!D || D.user.role !== 'student') return;
+    var c = null;
+    D.courses.forEach(function (x) { if (x.id === cid) c = x; });
+    if (!c) return;
+    var credit = Number(c.credit) || 0;
+    c.selected = !!add;
+    c.enrolled = Math.max(0, (Number(c.enrolled) || 0) + (add ? 1 : -1));
+    if (D.stats) {
+      D.stats.count = Math.max(0, (D.stats.count || 0) + (add ? 1 : -1));
+      D.stats.credits = Math.max(0, (D.stats.credits || 0) + (add ? credit : -credit));
+      D.stats.byType = D.stats.byType || {};
+      D.stats.byType[c.type] = Math.max(0, (D.stats.byType[c.type] || 0) + (add ? credit : -credit));
+    }
+  }
+
+  function showLoading(text) {
+    var el = document.getElementById('boot-mask');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'boot-mask';
+      el.style.cssText = 'position:fixed;inset:0;z-index:99;display:flex;align-items:center;justify-content:center;' +
+        'background:rgba(255,255,255,.86);font-size:14px;color:#5b6478;letter-spacing:.5px';
+      document.body.appendChild(el);
+    }
+    el.textContent = text || '正在载入数据…';
+    el.style.display = 'flex';
+  }
+  function hideLoading() {
+    var el = document.getElementById('boot-mask');
+    if (el) el.style.display = 'none';
   }
 
   /* ---------------- 登录页 ---------------- */
@@ -138,7 +175,9 @@
       localStorage.setItem(TOKEN_KEY, res.token);
       state.view = res.user.role === 'admin' ? 'dashboard' : 'courses';
       state.kw = ''; state.dept = '全部'; state.type = '全部'; state.onlyAvail = false;
+      showLoading('正在载入数据…');
       return loadBootstrap().then(function () {
+        hideLoading();
         render();
         toast('欢迎回来，' + res.user.name, 'ok');
       });
@@ -607,18 +646,23 @@
   /* ================= 业务动作 ================= */
   function selectCourse(cid) {
     api('/selections', 'POST', { courseId: cid })
-      .then(function (r) { return refresh().then(function () { toast(r.msg, 'ok'); }); })
+      .then(function (r) {
+        applyLocalSelect(cid, true);
+        render();
+        toast(r.msg, 'ok');
+        refresh({ silent: true });
+      })
       .catch(function (e) { toast(e.message, 'err'); });
   }
 
   function dropCourse(cid, back) {
     api('/selections/' + encodeURIComponent(cid), 'DELETE')
       .then(function (r) {
-        return refresh().then(function () {
-          if (back === 'mine') state.view = 'mine';
-          render();
-          toast(r.msg, 'ok');
-        });
+        applyLocalSelect(cid, false);
+        if (back === 'mine') state.view = 'mine';
+        render();
+        toast(r.msg, 'ok');
+        refresh({ silent: true });
       })
       .catch(function (e) { toast(e.message, 'err'); });
   }
@@ -688,7 +732,9 @@
 
     req.then(function (r) {
       state.modal = null; state.form = null;
-      return refresh().then(function () { render(); toast(r.msg, 'ok'); });
+      render();
+      toast(r.msg, 'ok');
+      refresh({ silent: true });
     }).catch(function (e) { toast(e.message, 'err'); });
   }
 
@@ -698,7 +744,7 @@
     if (!c) return;
     if (!confirm('确定删除《' + c.name + '》吗？' + (c.enrolled ? '该课程已有 ' + c.enrolled + ' 名学生选课，删除后选课记录一并清除。' : ''))) return;
     api('/courses/' + encodeURIComponent(cid), 'DELETE')
-      .then(function (r) { return refresh().then(function () { render(); toast(r.msg, 'ok'); }); })
+      .then(function (r) { render(); toast(r.msg, 'ok'); refresh({ silent: true }); })
       .catch(function (e) { toast(e.message, 'err'); });
   }
 

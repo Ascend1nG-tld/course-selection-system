@@ -4,11 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>课程选课管理系统</title>
-<link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=Noto+Sans+SC:wght@300;400;500;700;900&display=swap">
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
 <div id="app"></div>
+<script>
+/* 首屏先预热服务端函数，和 style.css / app.js 的下载并行，省掉一段冷启动等待 */
+try { fetch('/api/health', { cache: 'no-store' }).catch(function () {}); } catch (e) {}
+</script>
 <script src="./app.js"></script>
 </body>
 </html>
