@@ -169,11 +169,23 @@ function parseToken(token) {
   return uid;
 }
 
+/* 令牌 → 用户 的实例内短缓存：远程数据库一次查询就要几百毫秒，没必要每个请求都查 */
+const USER_CACHE = new Map();
+const USER_TTL = 20000;
+
 const auth = h(async (req, res, next) => {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   const uid = parseToken(token);
   if (!uid) return res.status(401).json({ ok: false, msg: '登录已失效，请重新登录' });
-  const user = await get('SELECT * FROM users WHERE id=?', [uid]);
+  const hit = USER_CACHE.get(token);
+  let user = hit && Date.now() - hit.at < USER_TTL ? hit.user : null;
+  if (!user) {
+    user = await get('SELECT * FROM users WHERE id=?', [uid]);
+    if (user) {
+      if (USER_CACHE.size > 500) USER_CACHE.clear();
+      USER_CACHE.set(token, { at: Date.now(), user });
+    }
+  }
   if (!user) return res.status(401).json({ ok: false, msg: '用户不存在' });
   req.user = user;
   req.token = token;
