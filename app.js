@@ -12,6 +12,14 @@ const SECRET = process.env.SESSION_SECRET || 'course-selection-demo-secret';
 
 const app = express();
 app.use(express.json());
+
+/* 首页单独处理：给出边缘缓存头，让 CDN 直接回首页，不必每次进函数 */
+app.get(['/', '/index.html'], (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'index.html'), {
+    headers: { 'Cache-Control': 'public, max-age=0, s-maxage=300, stale-while-revalidate=600' }
+  });
+});
+
 app.use(express.static(path.join(__dirname, 'public')));
 
 /* 首屏请求可能早于数据库初始化完成，这里做一次性等待 */
@@ -488,6 +496,8 @@ app.post('/api/admin/reset', auth, adminOnly, h(async (req, res) => {
 
 /* ============ 兜底 ============ */
 app.use('/api', (req, res) => res.status(404).json({ ok: false, msg: '接口不存在' }));
-app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html'), {
+  headers: { 'Cache-Control': 'no-store' }
+}));
 
 module.exports = app;
